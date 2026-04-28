@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Fraud Detection FINAL</title>
+
+<script src="https://d3js.org/d3.v7.min.js"></script>
+<script src="https://unpkg.com/topojson@3"></script>
+
+<style>
+body {
+    margin:0;
+    background:black;
+    color:#00ffcc;
+    font-family:monospace;
+    text-align:center;
+}
+
+button {
+    margin:10px;
+    padding:10px 20px;
+    background:black;
+    border:1px solid #00ffcc;
+    color:#00ffcc;
+}
+
+svg { border-top:1px solid #00ffcc; }
+
+.label {
+    fill: yellow;
+    font-size: 11px;
+}
+</style>
+</head>
+
+<body>
+
+<h2>🌍 Fraud Detection System</h2>
+
+<button onclick="runNormal()">Run Normal</button>
+<button onclick="runFraud()">Run Laundering</button>
+
+<div id="status">Ready</div>
+
+<svg width="1000" height="500"></svg>
+
+<script>
+const svg = d3.select("svg");
+
+const projection = d3.geoMercator()
+    .scale(150)
+    .translate([500, 300]);
+
+const path = d3.geoPath().projection(projection);
+
+// Map
+d3.json("https://unpkg.com/world-atlas@2/countries-110m.json").then(data => {
+    const countries = topojson.feature(data, data.objects.countries);
+
+    svg.append("g")
+        .selectAll("path")
+        .data(countries.features)
+        .enter()
+        .append("path")
+        .attr("d", path)
+        .attr("fill", "#111")
+        .attr("stroke", "#333");
+});
+
+// Banks + currency
+const banks = {
+    India:[78,20,"₹"],
+    USA:[-100,40,"$"],
+    UK:[0,51,"£"],
+    Dubai:[55,25,"AED"],
+    Singapore:[103,1,"SGD"],
+    Switzerland:[8,47,"CHF"],
+    Germany:[10,51,"€"],
+    Canada:[-95,60,"CAD"],
+    Japan:[138,36,"¥"],
+    Australia:[133,-25,"AUD"]
+};
+
+function getPos(n){ return projection(banks[n]); }
+
+// -------- PREDEFINED PATTERNS --------
+
+// NORMAL (NO CYCLE)
+const normalPatterns = [
+    [["India","USA"],["USA","UK"]],
+    [["India","Germany"],["Germany","Canada"]],
+    [["India","Japan"],["Japan","Australia"]],
+    [["India","UK"],["UK","USA"]],
+    [["India","Singapore"],["Singapore","Japan"]]
+];
+
+// LAUNDERING (HAS CYCLE)
+const fraudPatterns = [
+    [["India","Dubai"],["Dubai","Switzerland"],["Switzerland","India"]],
+    [["India","Singapore"],["Singapore","Germany"],["Germany","India"]],
+    [["India","UK"],["UK","Canada"],["Canada","India"]],
+    [["India","Japan"],["Japan","Australia"],["Australia","India"]],
+    [["India","Dubai"],["Dubai","Germany"],["Germany","Singapore"],["Singapore","India"]]
+];
+
+// -------- GRAPH --------
+let graph = {};
+let edges = [];
+
+// cycle detection
+function findCycle() {
+    let visited={}, stack={}, parent={};
+
+    function dfs(n){
+        visited[n]=true;
+        stack[n]=true;
+
+        for(let x of graph[n]||[]){
+            if(!visited[x]){
+                parent[x]=n;
+                let res = dfs(x);
+                if(res) return res;
+            }
+            else if(stack[x]){
+                let cycle=[x];
+                let cur=n;
+                while(cur!==x){
+                    cycle.push(cur);
+                    cur=parent[cur];
+                }
+                cycle.push(x);
+                return cycle.reverse();
+            }
+        }
+        stack[n]=false;
+        return null;
+    }
+
+    for(let n in graph){
+        let c = dfs(n);
+        if(c) return c;
+    }
+    return null;
+}
+
+// -------- DRAW --------
+function drawFlow(a,b,amount){
+
+    let [x1,y1]=getPos(a);
+    let [x2,y2]=getPos(b);
+
+    let pathStr=`M${x1},${y1} Q${(x1+x2)/2},${y1-100} ${x2},${y2}`;
+
+    let pathEl=svg.append("path")
+        .attr("d",pathStr)
+        .attr("stroke","#00ffcc")
+        .attr("fill","none")
+        .attr("stroke-width",2);
+
+    edges.push({a,b,path:pathEl});
+
+    let dot=svg.append("circle")
+        .attr("r",4)
+        .attr("fill","#00ffcc");
+
+    dot.transition()
+        .duration(1800) // slower
+        .attrTween("transform",function(){
+            return function(t){
+                let p=pathEl.node().getPointAtLength(
+                    t*pathEl.node().getTotalLength()
+                );
+                return `translate(${p.x},${p.y})`;
+            }
+        });
+
+    // label
+    svg.append("text")
+        .attr("x",(x1+x2)/2)
+        .attr("y",(y1+y2)/2)
+        .attr("class","label")
+        .text(banks[a][2] + amount);
+}
+
+// -------- RUN --------
+function start(pattern){
+
+    svg.selectAll("circle").remove();
+    svg.selectAll("text").remove();
+    svg.selectAll("path")
+        .filter(function(){ return d3.select(this).attr("stroke") !== "#333"; })
+        .remove();
+
+    graph={};
+    edges=[];
+
+    let i=0;
+
+    function step(){
+
+        if(i>=pattern.length) return;
+
+        let [a,b]=pattern[i];
+
+        if(!graph[a]) graph[a]=[];
+        graph[a].push(b);
+
+        drawFlow(a,b,500 - i*100);
+
+        let cycle = findCycle();
+
+        if(cycle){
+            document.getElementById("status").innerText =
+                "🚨 Laundering Detected";
+
+            edges.forEach(e=>{
+                for(let j=0;j<cycle.length-1;j++){
+                    if(e.a===cycle[j] && e.b===cycle[j+1]){
+                        e.path.attr("stroke","red").attr("stroke-width",4);
+                    }
+                }
+            });
+        } else {
+            document.getElementById("status").innerText =
+                "✅ Normal Flow";
+        }
+
+        i++;
+        setTimeout(step, 2000); // slower flow
+    }
+
+    step();
+}
+
+function runNormal(){
+    let p = normalPatterns[Math.floor(Math.random()*normalPatterns.length)];
+    start(p);
+}
+
+function runFraud(){
+    let p = fraudPatterns[Math.floor(Math.random()*fraudPatterns.length)];
+    start(p);
+}
+</script>
+
+</body>
+</html>
